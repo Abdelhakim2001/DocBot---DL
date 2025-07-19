@@ -1,58 +1,89 @@
 import gradio as gr
+from gradio import update
 from rag_chain import create_rag_chain
 from ingest import ingest_pdf, clear_vector_store
-import re , html
+import re, html, queue, threading
 
-qa_chain = create_rag_chain()
+qa_chain = None  # Global for regeneration
+
+
+def reset_qa_chain(send_token=None):
+    global qa_chain
+    qa_chain = create_rag_chain(send_token)
+
 
 def handle_upload(file):
-    count = ingest_pdf(file.name)
-    return f"✅ {count} chunks embedded and stored."
+    if file is None:
+        return "⚠️ No file selected."
+    try:
+        count = ingest_pdf(file.name)
+        reset_qa_chain()
+        return f"✅ {count} chunks embedded and stored."
+    except Exception as e:
+        return f"❌ Upload failed: {str(e)}"
 
-def chat(query, history):
-    print(f"Received query: {query}")
-    response = qa_chain.run(query)
-    print(f"Generated response: {response}")
 
-    # Extract <think>...</think> section if exists
-    think_match = re.search(r"<think>(.*?)</think>", response, re.DOTALL)
-    if think_match:
-        thinking = think_match.group(1).strip()
-        response = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
-        thinking_html = f"""
-            <details style="background-color: #2c2c2c; padding: 10px; border-radius: 6px; margin: 5px 0;">
-            <summary style="cursor: pointer; font-weight: bold; color: white;">🤖 Thinking...</summary>
-            <div style="margin-top: 8px; color: white;">{thinking}</div>
-            </details>
-            """
-    else:
-        thinking_html = ""
+def handle_reset():
+    clear_vector_store()
+    reset_qa_chain()
+    return "🗑️ Vector store cleared. Ready for new PDF."
 
-    # Escape HTML for safety
-    response = html.escape(response)
 
-    # Convert **bold** Markdown to <b>...</b>
-    response = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", response)
+def chat_stream(query, history):
+    q = queue.Queue()
+    response_buffer = []
 
-    # Format lists and line breaks
-    formatted_response = (
-        response
-        .replace("\n", "<br>")
-        .replace("•", "• ")
-        .replace("- ", "<li>")
-        .replace("<li>", "</li><li>")  # separates each <li>
-    )
-    formatted_response = f"<ul>{formatted_response}</li></ul>" if "<li>" in formatted_response else formatted_response
+    def stream_tokens(token):
+        q.put(token)
 
-    # Final HTML block
-    new_entry = (
-        f"<b>👤 You:</b> {query}<br>"
-        f"{thinking_html}"
-        f"<div style='padding: 10px; margin-top: 5px; border-left: 4px solid #6c63ff;'>"
-        f"<b>🤖 DocBot:</b><br>{formatted_response}</div><br><br>"
-    )
-    history += new_entry
-    return "", history
+    # Reuse global chain or regenerate
+    reset_qa_chain(send_token=stream_tokens)
+
+    def run_chain():
+        qa_chain.invoke({"query": query})
+        q.put(None)
+
+    threading.Thread(target=run_chain).start()
+
+    while True:
+        token = q.get()
+        if token is None:
+            break
+        response_buffer.append(token)
+        streamed = ''.join(response_buffer)
+
+        temp_response = streamed
+        think_match = re.search(r"<think>(.*?)</think>", temp_response, re.DOTALL)
+        if think_match:
+            thinking = think_match.group(1).strip()
+            temp_response = re.sub(r"<think>.*?</think>", "", temp_response, flags=re.DOTALL).strip()
+            thinking_html = f"""
+                <details style="background-color: #2c2c2c; padding: 10px; border-radius: 6px; margin: 5px 0;">
+                <summary style="cursor: pointer; font-weight: bold; color: white;">🤖 Thinking...</summary>
+                <div style="margin-top: 8px; color: white;">{thinking}</div>
+                </details>
+                """
+        else:
+            thinking_html = ""
+
+        temp_response = html.escape(temp_response)
+        temp_response = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", temp_response)
+        formatted = (
+            temp_response.replace("\n", "<br>")
+            .replace("•", "• ")
+            .replace("- ", "<li>")
+            .replace("<li>", "</li><li>")
+        )
+        formatted = f"<ul>{formatted}</li></ul>" if "<li>" in formatted else formatted
+
+        new_entry = (
+            f"<b>👤 You:</b> {query}<br>"
+            f"{thinking_html}"
+            f"<div style='padding: 10px; margin-top: 5px; border-left: 4px solid #6c63ff;'>"
+            f"<b>🤖 DocBot:</b><br>{formatted}</div><br><br>"
+        )
+        yield "", history + new_entry
+
 
 with gr.Blocks() as demo:
     gr.Markdown("## 📄 DocBot — Chat with Your PDF")
@@ -60,20 +91,17 @@ with gr.Blocks() as demo:
     pdf_file = gr.File(label="Upload a PDF", file_types=[".pdf"])
     upload_status = gr.Textbox(label="Status", interactive=False)
 
-    def handle_reset():
-        clear_vector_store()
-        return "🗑️ Vector store cleared. Ready for new PDF."
-
-    reset_button = gr.Button("🔄 Reset Document Embeddings")
-    reset_button.click(fn=handle_reset, outputs=upload_status)
-
-    pdf_file.change(handle_upload, inputs=pdf_file, outputs=upload_status)
-
     chat_log = gr.HTML(label="Chat Log")
     message = gr.Textbox(label="Ask your document")
     clear_btn = gr.ClearButton([message, chat_log])
 
-    message.submit(chat, [message, chat_log], [message, chat_log])
+    reset_button = gr.Button("🔄 Reset Document Embeddings")
+    reset_button.click(fn=handle_reset, outputs=upload_status).then(
+        lambda: ("", ""), None, [message, chat_log]  # clears message and chat history
+    )
 
+    pdf_file.change(handle_upload, inputs=pdf_file, outputs=upload_status)
+
+    message.submit(chat_stream, [message, chat_log], [message, chat_log])
 
 demo.launch()

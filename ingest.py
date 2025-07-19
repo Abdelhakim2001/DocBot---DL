@@ -7,6 +7,12 @@ from config import *
 def ingest_pdf(pdf_path):
     loader = PyPDFLoader(pdf_path)
     documents = loader.load()
+
+    # Remove null bytes from content
+    for doc in documents:
+        if hasattr(doc, 'page_content'):
+            doc.page_content = doc.page_content.replace('\x00', '')
+
     splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
     chunks = splitter.split_documents(documents)
 
@@ -26,4 +32,3 @@ def clear_vector_store():
         collection_name=COLLECTION_NAME,
         embedding_function=OllamaEmbeddings(model=EMBEDDING_MODEL)
     ).delete()
-
