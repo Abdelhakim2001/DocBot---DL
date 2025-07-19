@@ -1,0 +1,10 @@
+gradio>=4.17.0
+langchain>=0.1.16
+langchain-community>=0.0.32
+langchain-ollama>=0.1.0
+ollama>=0.1.7
+typing-extensions>=4.5.0
+requests>=2.31.0
+tqdm>=4.66.0
+pgvector>=0.3.0
+pypdf>=5.8.0
