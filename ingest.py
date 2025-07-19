@@ -2,6 +2,7 @@ from langchain_community.document_loaders import PyPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import PGVector
 from langchain_ollama import OllamaEmbeddings
+from sqlalchemy import create_engine, text
 from config import *
 
 def ingest_pdf(pdf_path):
@@ -27,8 +28,14 @@ def ingest_pdf(pdf_path):
     return len(chunks)
 
 def clear_vector_store():
-    PGVector(
-        connection_string=PGVECTOR_CONNECTION_STRING,
-        collection_name=COLLECTION_NAME,
-        embedding_function=OllamaEmbeddings(model=EMBEDDING_MODEL)
-    ).delete()
+    print("⛔ Forcing deletion of vector store via SQL...")
+    try:
+        engine = create_engine(PGVECTOR_CONNECTION_STRING)
+        with engine.connect() as conn:
+            conn.execute(text("DELETE FROM langchain_pg_embedding WHERE collection_id IN (SELECT uuid FROM langchain_pg_collection WHERE name = :name)"), {"name": COLLECTION_NAME})
+            conn.execute(text("DELETE FROM langchain_pg_collection WHERE name = :name"), {"name": COLLECTION_NAME})
+            conn.commit()
+        print("✅ Vector store truly cleared.")
+    except Exception as e:
+        print(f"❌ SQL deletion failed: {e}")
+

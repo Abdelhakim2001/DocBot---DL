@@ -4,6 +4,7 @@ from rag_chain import create_rag_chain
 from ingest import ingest_pdf, clear_vector_store
 import re, html, queue, threading
 
+clear_vector_store()
 qa_chain = None  # Global for regeneration
 
 
