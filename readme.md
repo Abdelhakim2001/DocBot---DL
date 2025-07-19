@@ -3,20 +3,22 @@
 DocBot is a local AI-powered assistant that allows you to **chat with your own PDF documents** using Retrieval-Augmented Generation (RAG). It uses:
 
 * 🧠 A **locally hosted Qwen 1.7B LLM** via [Ollama](https://ollama.com/)
-* 🔍 **nomic-embed-text** to embed PDF chunks
-* 🗃️ **pgvector (PostgreSQL)** to store and search document vectors
-* 🖥️ **Gradio** for a simple chat interface
+* 🧬 **nomic-embed-text** to embed PDF chunks
+* 📃 **pgvector (PostgreSQL)** to store and search document vectors
+* 🧹 **LangChain** for chaining retrieval and response
+* 💽 **Gradio** for a real-time chat interface with streamed tokens
 
 ---
 
 ## 🚀 Features
 
-* 📂 Upload a PDF document
-* ✂️ Automatically extract and chunk its content
-* 🔗 Embed chunks using `nomic-embed-text` (via Ollama)
-* 🧠 Store and search embeddings using `pgvector`
-* 💬 Ask questions and get answers from your document
-* 🌐 Works offline — no external API needed
+* 📂 Upload and parse any PDF
+* ✂️ Automatic chunking (512 tokens with 64 overlap)
+* 🔗 Embedding via `nomic-embed-text`
+* 📃 Storage and similarity search using `pgvector`
+* 💬 Ask questions in a streaming chat interface
+* 🔄 Reset document and regenerate embeddings
+* 🌐 Works entirely offline
 
 ---
 
@@ -24,16 +26,13 @@ DocBot is a local AI-powered assistant that allows you to **chat with your own P
 
 ### 1. Install Ollama
 
-Download and install Ollama:
 👉 [https://ollama.com/download](https://ollama.com/download)
-
-Start the Ollama daemon and verify:
 
 ```bash
 ollama list
 ```
 
-### 2. Pull the Required Models
+### 2. Pull Required Models
 
 ```bash
 ollama pull qwen3:1.7b
@@ -42,100 +41,92 @@ ollama pull nomic-embed-text
 
 ---
 
-### 3. Create the Custom Model (docbot)
+### 3. Create the DocBot Model
 
-Make sure your `Modelfile` contains the desired behavior, then run:
+Make sure your `Modelfile` is in place:
 
 ```bash
 ollama create docbot -f Modelfile
-```
-
-To verify:
-
-```bash
 ollama list
 ```
 
-You should see:
+Expected:
 
 ```
-docbot      ...       qwen3:1.7b
+docbot  ...  qwen3:1.7b
 ```
 
 ---
 
-### 4. Install Python Dependencies
+### 4. Set Up Python Environment
 
 ```bash
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
 ---
 
-### 5. Start the Chat Interface
+### 5. Launch the App
 
 ```bash
 python app.py
 ```
 
-Open your browser at:
+Open your browser:
 📍 [http://127.0.0.1:7860](http://127.0.0.1:7860)
 
 ---
 
 ## 📁 Project Structure
 
-```txt
-├── app.py                # Gradio chat interface
-├── Modelfile             # Ollama model definition for docbot
-├── prompt_template.txt   # Prompt formatting template
-├── requirements.txt      # Python dependencies
-├── readme.md             # You're here
-
+```bash
+├── app.py                  # Gradio chat interface with streaming
+├── config.py               # Configuration constants
+├── ingest.py               # PDF loader, chunker, embedder
+├── rag_chain.py            # RAG chain setup with streaming
+├── streaming_handler.py    # Custom LangChain token stream handler
+├── Modelfile               # Ollama custom model definition
+├── prompt_template.txt     # Basic prompt wrapper (future enhancement)
+├── requirements.txt        # Dependencies
+├── docker-compose.yml      # (Optional) for DB setup
+└── readme.md               # You are here
 ```
-
----
-
-## 📚 Upcoming Features
-
-* 📥 PDF upload + chunking + embedding (under development)
-* 🔄 LangChain integration for complete RAG flow
-* 📊 Embedding visualizer using `visual.html`
 
 ---
 
 ## 🧠 Tech Stack
 
 * **LLM**: Qwen 1.7B via Ollama
-* **Embedding**: nomic-embed-text via Ollama
-* **Vector DB**: pgvector (PostgreSQL with vector extension)
+* **Embedding**: nomic-embed-text
+* **Vector DB**: pgvector (PostgreSQL)
+* **RAG Framework**: LangChain
 * **Frontend**: Gradio 4.x
-* **Backend**: Python (LangChain planned)
+* **Backend**: Python
 
 ---
 
-## 🛡️ Local & Private
+## 🛡️ Privacy First
 
-All inference and embeddings run locally. Your documents never leave your machine.
+Everything runs locally — no external calls, no cloud APIs.
 
 ---
 
-## 🧪 Sample Commands
+## 🧪 Dev Commands
 
 ```bash
-# Start base models
+# Run LLM + Embedder
 ollama run qwen3:1.7b
 ollama run nomic-embed-text
 
-# Create your chatbot
+# Create chatbot model
 ollama create docbot -f Modelfile
 
-# Launch the UI
+# Start interface
 python app.py
 ```
 
 ---
 
-Built for offline research, learning, and document summarization ✨
+Built for researchers, developers, and privacy-first PDF analysis ✨

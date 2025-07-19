@@ -8,3 +8,4 @@ requests>=2.31.0
 tqdm>=4.66.0
 pgvector>=0.3.0
 pypdf>=5.8.0
+sqlalchemy>=2.0.0
