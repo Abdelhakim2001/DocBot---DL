@@ -109,7 +109,7 @@ Open your browser:
 
 ## 🛡️ Privacy First
 
-Everything runs locally — no external calls, no cloud APIs.
+Everything runs locally, no external calls, no cloud APIs.
 
 ---
 
