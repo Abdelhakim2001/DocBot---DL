@@ -5,7 +5,7 @@ from ingest import ingest_pdf, clear_vector_store
 import re, html, queue, threading
 
 clear_vector_store()
-qa_chain = None  # Global for regeneration
+qa_chain = None  # global for regeneration
 
 
 def reset_qa_chain(send_token=None):
@@ -37,7 +37,7 @@ def chat_stream(query, history):
     def stream_tokens(token):
         q.put(token)
 
-    # Reuse global chain or regenerate
+    # reuse global chain or regenerate
     reset_qa_chain(send_token=stream_tokens)
 
     def run_chain():
@@ -102,7 +102,6 @@ with gr.Blocks() as demo:
     )
 
     pdf_file.change(handle_upload, inputs=pdf_file, outputs=upload_status)
-
     message.submit(chat_stream, [message, chat_log], [message, chat_log])
 
 demo.launch()

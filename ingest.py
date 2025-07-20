@@ -28,14 +28,13 @@ def ingest_pdf(pdf_path):
     return len(chunks)
 
 def clear_vector_store():
-    print("⛔ Forcing deletion of vector store via SQL...")
     try:
         engine = create_engine(PGVECTOR_CONNECTION_STRING)
         with engine.connect() as conn:
             conn.execute(text("DELETE FROM langchain_pg_embedding WHERE collection_id IN (SELECT uuid FROM langchain_pg_collection WHERE name = :name)"), {"name": COLLECTION_NAME})
             conn.execute(text("DELETE FROM langchain_pg_collection WHERE name = :name"), {"name": COLLECTION_NAME})
             conn.commit()
-        print("✅ Vector store truly cleared.")
+        print("✅ Vector store cleared.")
     except Exception as e:
         print(f"❌ SQL deletion failed: {e}")
 
