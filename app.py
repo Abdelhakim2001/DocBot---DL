@@ -2,7 +2,7 @@ import gradio as gr
 from gradio import update
 from rag_chain import create_rag_chain
 from ingest import ingest_pdf, clear_vector_store
-import re, html, queue, threading
+import re, html, queue, threading, time
 
 clear_vector_store()
 qa_chain = None  # global for regeneration
@@ -34,10 +34,18 @@ def chat_stream(query, history):
     q = queue.Queue()
     response_buffer = []
 
+    submission_time = time.time()
+    first_token_time = None
+    latency_display = ""  # ✅ Initialize outside so it's accessible later
+
     def stream_tokens(token):
+        nonlocal first_token_time, latency_display
+        if first_token_time is None:
+            first_token_time = time.time()
+            latency = first_token_time - submission_time
+            latency_display = f"<div style='color:gray; font-size:small'>⚡ Response started after {latency:.2f} sec</div>"
         q.put(token)
 
-    # reuse global chain or regenerate
     reset_qa_chain(send_token=stream_tokens)
 
     def run_chain():
@@ -81,8 +89,9 @@ def chat_stream(query, history):
             f"<b>👤 You:</b> {query}<br>"
             f"{thinking_html}"
             f"<div style='padding: 10px; margin-top: 5px; border-left: 4px solid #6c63ff;'>"
-            f"<b>🤖 DocBot:</b><br>{formatted}</div><br><br>"
+            f"<b>🤖 DocBot:</b><br>{latency_display}{formatted}</div><br><br>"
         )
+
         yield "", history + new_entry
 
 
