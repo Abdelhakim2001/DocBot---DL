@@ -6,17 +6,21 @@ from sqlalchemy import create_engine, text
 from config import *
 
 def ingest_pdf(pdf_path):
+
+    # Reading and converting the pdf into document objects
     loader = PyPDFLoader(pdf_path)
     documents = loader.load()
 
-    # Remove null bytes from content
+    # Removing null bytes and characters that could crash the model or DB from content
     for doc in documents:
         if hasattr(doc, 'page_content'):
             doc.page_content = doc.page_content.replace('\x00', '')
 
+    # Splitting the documents into smaller chunks
     splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
     chunks = splitter.split_documents(documents)
 
+    # Loading the Ollama embeddings model
     embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
     PGVector.from_documents(
         documents=chunks,
@@ -27,6 +31,7 @@ def ingest_pdf(pdf_path):
     )
     return len(chunks)
 
+# Function to clear the vector store (both embeddings and collection metadata)
 def clear_vector_store():
     try:
         engine = create_engine(PGVECTOR_CONNECTION_STRING)

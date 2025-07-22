@@ -5,14 +5,15 @@ from ingest import ingest_pdf, clear_vector_store
 import re, html, queue, threading, time
 
 clear_vector_store()
-qa_chain = None  # global for regeneration
 
-
+# Reseting and re-creating the RAG pipeline.
+qa_chain = None
 def reset_qa_chain(send_token=None):
     global qa_chain
     qa_chain = create_rag_chain(send_token)
 
 
+# when a PDF is uploaded,run ingestion it and rebuild the RAG pipeline and return the number of chunks created.
 def handle_upload(file):
     if file is None:
         return "⚠️ No file selected."
@@ -24,6 +25,7 @@ def handle_upload(file):
         return f"❌ Upload failed: {str(e)}"
 
 
+# Clears the vector store and resets the chain.
 def handle_reset():
     clear_vector_store()
     reset_qa_chain()
@@ -31,13 +33,17 @@ def handle_reset():
 
 
 def chat_stream(query, history):
+
+    # Creating a queue to hold the streamed tokens and a buffer to accumulate them.
     q = queue.Queue()
     response_buffer = []
 
+    # Tracking Latency
     submission_time = time.time()
     first_token_time = None
     latency_display = ""  # ✅ Initialize outside so it's accessible later
 
+    # Streaming Tokens Callback
     def stream_tokens(token):
         nonlocal first_token_time, latency_display
         if first_token_time is None:
@@ -46,14 +52,19 @@ def chat_stream(query, history):
             latency_display = f"<div style='color:gray; font-size:small'>⚡ Response started after {latency:.2f} sec</div>"
         q.put(token)
 
+    # Rebuilding RAG Chain with Callback
     reset_qa_chain(send_token=stream_tokens)
 
+    # Launch LLM chain in Background
     def run_chain():
         qa_chain.invoke({"query": query})
         q.put(None)
 
+    # Starting the RAG chain in a separate thread, so UI stays responsive.
     threading.Thread(target=run_chain).start()
 
+
+    # Streaming Response Back to User
     while True:
         token = q.get()
         if token is None:
@@ -95,6 +106,7 @@ def chat_stream(query, history):
         yield "", history + new_entry
 
 
+# Gradio Interface
 with gr.Blocks() as demo:
     gr.Markdown("## 📄 DocBot — Chat with Your PDF")
 
