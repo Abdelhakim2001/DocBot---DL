@@ -1,35 +1,58 @@
 import gradio as gr
 from gradio import update
+from langchain_ollama import OllamaEmbeddings
 from rag_chain import create_rag_chain
 from ingest import ingest_pdf, clear_vector_store
 import re, html, queue, threading, time
+from config import COLLECTION_NAME
 
 clear_vector_store()
 
+def warm_up_embeddings():
+    print("🚀 Warming up embedding model...")
+    model = OllamaEmbeddings(model="nomic-embed-text")
+    # trigger a dummy embedding to load the model in memory
+    model.embed_query("warmup")
+    print("✅ Embedding model warmed up and ready.")
+
+warm_up_embeddings()
+
 # Reseting and re-creating the RAG pipeline.
 qa_chain = None
-def reset_qa_chain(send_token=None):
+current_collection_name = None
+def reset_qa_chain(send_token=None, collection_name=None):
     global qa_chain
-    qa_chain = create_rag_chain(send_token)
+    # fall back to default only if nothing is set yet
+    use_collection = collection_name or current_collection_name or COLLECTION_NAME
+    qa_chain = create_rag_chain(send_token=send_token, collection_name=use_collection)
+
 
 
 # when a PDF is uploaded,run ingestion it and rebuild the RAG pipeline and return the number of chunks created.
 def handle_upload(file):
+    global current_collection_name
     if file is None:
         return "⚠️ No file selected."
     try:
         count = ingest_pdf(file.name)
-        reset_qa_chain()
-        return f"✅ {count} chunks embedded and stored."
+
+        # derive the collection name for this file
+        import hashlib
+        filehash = hashlib.sha256(open(file.name, "rb").read()).hexdigest()
+        current_collection_name = f"chunks_{filehash[:8]}"   # <-- remember it
+
+        reset_qa_chain(collection_name=current_collection_name)  # <-- build chain on that collection
+        return f"✅ {count} chunks ready from {current_collection_name}."
     except Exception as e:
         return f"❌ Upload failed: {str(e)}"
 
 
+
 # Clears the vector store and resets the chain.
 def handle_reset():
-    clear_vector_store()
-    reset_qa_chain()
-    return "🗑️ Vector store cleared. Ready for new PDF."
+    reset_qa_chain()  # ✅ Only resets context
+    return "🧠 Chat context reset. Ready for a new document!"
+
 
 
 def chat_stream(query, history):
@@ -117,7 +140,7 @@ with gr.Blocks() as demo:
     message = gr.Textbox(label="Ask your document")
     clear_btn = gr.ClearButton([message, chat_log])
 
-    reset_button = gr.Button("🔄 Reset Document Embeddings")
+    reset_button = gr.Button("🔄 Reset Conversation Context")
     reset_button.click(fn=handle_reset, outputs=upload_status).then(
         lambda: ("", ""), None, [message, chat_log]  # clears message and chat history
     )

@@ -4,12 +4,12 @@ from langchain_ollama import OllamaEmbeddings, OllamaLLM
 from config import *
 from streaming_handler import StreamingHandler
 
-def create_rag_chain(send_token=None):
+def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME):
 
     # Connecting to the PGVector collection that stores the document embeddings
     vectorstore = PGVector(
         embedding_function=OllamaEmbeddings(model=EMBEDDING_MODEL),
-        collection_name=COLLECTION_NAME,
+        collection_name=collection_name,
         connection_string=PGVECTOR_CONNECTION_STRING
     )
 
