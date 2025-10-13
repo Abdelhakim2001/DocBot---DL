@@ -7,7 +7,7 @@ from config import *
 import hashlib, os
 from sqlalchemy import create_engine, text
 
-# --- Ensure the pdf_cache table exists on startup ---
+#  Ensure the pdf_cache table exists on startup 
 def init_cache_table():
     engine = create_engine(PGVECTOR_CONNECTION_STRING)
     with engine.connect() as conn:
@@ -40,7 +40,7 @@ def ingest_pdf(pdf_path):
     basename = os.path.basename(pdf_path)
     collection_name = f"chunks_{filehash[:8]}"  # unique per file
 
-    # ✅ Check cache first
+    #  Check cache first
     with engine.connect() as conn:
         existing = conn.execute(
             text("SELECT chunk_count FROM pdf_cache WHERE filehash = :h"),
@@ -51,7 +51,7 @@ def ingest_pdf(pdf_path):
             print(f"📂 Cached version found for {basename}. Using collection {collection_name}.")
             return existing[0]
 
-    # 🧩 Read and process the PDF
+    #  Read and process the PDF
     loader = PyPDFLoader(pdf_path)
     documents = loader.load()
 
@@ -64,7 +64,7 @@ def ingest_pdf(pdf_path):
 
     embeddings = OllamaEmbeddings(model=EMBEDDING_MODEL)
 
-    # ✅ Create a new collection just for this file (no pre_delete!)
+    #  Create a new collection just for this file (no pre_delete!)
     PGVector.from_documents(
         documents=chunks,
         embedding=embeddings,
@@ -73,7 +73,7 @@ def ingest_pdf(pdf_path):
         pre_delete_collection=False,
     )
 
-    # ✅ Record in cache
+    #  Record in cache
     with engine.connect() as conn:
         conn.execute(
             text(

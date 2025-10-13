@@ -3,4 +3,4 @@ EMBEDDING_MODEL = "nomic-embed-text"
 COLLECTION_NAME = "document_chunks"
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
-TOP_K = 3
+TOP_K = 5
