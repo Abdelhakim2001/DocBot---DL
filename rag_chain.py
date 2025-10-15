@@ -4,6 +4,8 @@ from langchain_ollama import OllamaEmbeddings, OllamaLLM
 from config import *
 from streaming_handler import StreamingHandler
 from langchain_core.documents import Document
+from langchain.prompts import PromptTemplate
+
 
 import numpy as np
 from scipy.stats import entropy
@@ -63,10 +65,14 @@ def retrieve_chunks(query, retriever, mode="adaptive", top_n=10):
         selected_docs = []
         for i in range(min(k, len(selected_texts))):
             selected_docs.append(
-                Document(page_content=selected_texts[i],
-                         metadata={"similarity": float(sims[i])})
+                Document(
+                    page_content=selected_texts[i],
+                    metadata={
+                        "similarity": float(sims[i]),
+                        "entropy": float(ent)   # attach entropy to metadata
+                    }
+                )
             )
-
         print(f"🔍 Adaptive mode → selected {len(selected_docs)} chunks (entropy={ent:.3f})")
         return selected_docs
 
@@ -89,31 +95,65 @@ def retrieve_chunks(query, retriever, mode="adaptive", top_n=10):
 # ============================================================
 def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME,
                      retrieval_mode="fixed"):
-    " retrieval_mode: 'adaptive' or 'fixed' "
+    """
+    retrieval_mode: 'adaptive' or 'fixed'
+    This function builds a complete RAG chain using a PGVector retriever and an Ollama-based LLM.
+    It loads a minimal prompt template matching the DocBot Modelfile structure:
+    'Context: {context}\n\nQuestion: {input}'
+    """
 
-    # Connect to PGVector
+    # === 1. Connect to PGVector ===
     vectorstore = PGVector(
         embedding_function=OllamaEmbeddings(model=EMBEDDING_MODEL),
         collection_name=collection_name,
         connection_string=PGVECTOR_CONNECTION_STRING
     )
 
-    # Create retriever but we override its behavior dynamically
+    # Create retriever and allow overriding of the retrieval logic
     retriever = vectorstore.as_retriever(search_kwargs={"k": TOP_K})
 
-    # Build LLM with streaming handler if needed
+    # === 2. Initialize the LLM (with optional streaming callback) ===
     if send_token:
         handler = StreamingHandler(send_token)
-        llm = OllamaLLM(model="docbot", streaming=True, callbacks=[handler])
+        llm = OllamaLLM(
+            model="docbot",
+            streaming=True,
+            callbacks=[handler],
+            temperature=0.1,
+            model_kwargs={"think": True, "stream_reasoning": True}
+        )
     else:
-        llm = OllamaLLM(model="docbot")
+        llm = OllamaLLM(
+            model="docbot",
+            temperature=0.1,
+            model_kwargs={"think": True, "stream_reasoning": True}
+        )
 
-    # --- Custom Retrieval Function ---
+
+    # === 3. Define custom retrieval to support adaptive/fixed modes ===
     def custom_get_relevant_documents(query, *, run_manager=None, **kwargs):
         return retrieve_chunks(query, retriever, mode=retrieval_mode)
 
-
-    # Monkey-patch retriever
     retriever._get_relevant_documents = custom_get_relevant_documents
 
-    return RetrievalQA.from_chain_type(llm=llm, retriever=retriever)
+    # === 4. Load external prompt that matches Modelfile ===
+    try:
+        with open("prompt_template.txt", "r", encoding="utf-8") as f:
+            modelfile_prompt_text = f.read().strip()
+    except FileNotFoundError:
+        # fallback default prompt if file missing
+        modelfile_prompt_text = "Context:\n{context}\n\nQuestion:\n{input}"
+
+    from langchain.prompts import PromptTemplate
+    CUSTOM_PROMPT = PromptTemplate(
+        input_variables=["context", "question"],
+        template=modelfile_prompt_text
+    )
+
+    # === 5. Build RetrievalQA chain with the custom prompt ===
+    return RetrievalQA.from_chain_type(
+        llm=llm,
+        retriever=retriever,
+        chain_type_kwargs={"prompt": CUSTOM_PROMPT}
+    )
+

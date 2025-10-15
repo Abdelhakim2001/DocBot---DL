@@ -3,25 +3,47 @@ from gradio import update
 from langchain_ollama import OllamaEmbeddings
 from rag_chain import create_rag_chain
 from ingest import ingest_pdf, clear_vector_store
-import re, html, queue, threading, time
+import re, html, queue, threading, time, csv, os, json
+from datetime import datetime
 from config import COLLECTION_NAME
 
+# === Global variables ===
+LOG_BUFFER = []
+qa_chain = None
+current_collection_name = None
+retrieval_mode = "fixed"  # default
+
+os.makedirs("logs", exist_ok=True)
+
+# === Initialization ===
 clear_vector_store()
 
 def warm_up_embeddings():
     print("🚀 Warming up embedding model...")
     model = OllamaEmbeddings(model="nomic-embed-text")
-    # trigger a dummy embedding to load the model in memory
     model.embed_query("warmup")
     print("✅ Embedding model warmed up and ready.")
 
 warm_up_embeddings()
 
-# Reseting and re-creating the RAG pipeline.
-qa_chain = None
-current_collection_name = None
-retrieval_mode = "fixed"  # fixed or adaptive
 
+# === Utility ===
+def clean_for_csv(text: str) -> str:
+    """Sanitize text for clean one-line CSV export."""
+    import html, re
+    text = re.sub(r"<.*?>", "", text)
+    text = text.replace("\n", " ").replace("\r", " ")
+    text = text.replace(",", ";").replace('"', "'")
+    return html.unescape(text.strip())
+
+def estimate_tokens(text: str) -> int:
+    """ Approximate token count based on average 4 characters per token.
+    Works well for Qwen and other transformer models locally. """
+    return max(1, len(text) // 4)
+
+
+
+# === RAG Reset ===
 def reset_qa_chain(send_token=None, collection_name=None):
     global qa_chain, retrieval_mode
     use_collection = collection_name or current_collection_name or COLLECTION_NAME
@@ -32,47 +54,67 @@ def reset_qa_chain(send_token=None, collection_name=None):
     )
 
 
-
-
-# when a PDF is uploaded,run ingestion it and rebuild the RAG pipeline and return the number of chunks created.
+# === PDF Upload ===
 def handle_upload(file):
     global current_collection_name
     if file is None:
         return "⚠️ No file selected."
     try:
         count = ingest_pdf(file.name)
-
-        # derive the collection name for this file
         import hashlib
         filehash = hashlib.sha256(open(file.name, "rb").read()).hexdigest()
-        current_collection_name = f"chunks_{filehash[:8]}"   # <-- remember it
-
-        reset_qa_chain(collection_name=current_collection_name)  # <-- build chain on that collection
-        return f"✅ {count} chunks ready."
+        current_collection_name = f"chunks_{filehash[:8]}"
+        reset_qa_chain(collection_name=current_collection_name)
+        return f"✅ {count} chunks ready from {current_collection_name}."
     except Exception as e:
         return f"❌ Upload failed: {str(e)}"
 
 
-
-# Clears the vector store and resets the chain.
+# === Reset Context & Save ===
 def handle_reset():
-    reset_qa_chain()  # ✅ Only resets context
+    reset_qa_chain()
     return "🧠 Chat context reset. Ready for a new document!"
 
+
+def save_logs_to_csv():
+    """Write all logged interactions to a timestamped CSV file."""
+    global LOG_BUFFER, retrieval_mode
+    if not LOG_BUFFER:
+        print("ℹ️ No logs to save.")
+        return "ℹ️ No data to save."
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"logs/session_{retrieval_mode}_{ts}.csv"
+
+    fieldnames = [
+        "timestamp", "doc_name", "retrieval_mode",
+        "question", "response", "selected_k",
+        "similarities", "entropy", "latency_sec",
+        "prompt_question_tokens", "prompt_context_tokens",  # <-- added
+        "prompt_tokens", "output_tokens", "total_tokens"
+    ]
+
+
+    with open(filename, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(LOG_BUFFER)
+
+    print(f"💾 Saved {len(LOG_BUFFER)} entries to {filename}")
+    LOG_BUFFER.clear()
+    return f"💾 Results saved to {filename}"
+
+
+# === Retrieve Chunks ===
 def get_retrieved_chunks(query):
-    """ Retrieves chunks from current retriever according to the active mode.
-    Returns a list of Document objects. """
-    
     global qa_chain
     try:
         retriever = qa_chain.retriever
         docs = retriever.get_relevant_documents(query)
         if not docs:
             return []
-        # Always return Document objects
+        from langchain_core.documents import Document
         if isinstance(docs[0], str):
-            # Wrap raw strings as Document objects for consistency
-            from langchain_core.documents import Document
             docs = [Document(page_content=d, metadata={"similarity": 0.0}) for d in docs]
         return docs
     except Exception as e:
@@ -80,12 +122,11 @@ def get_retrieved_chunks(query):
         return []
 
 
-
-
+# === Chat Stream with Token Logging ===
 def chat_stream(query, history):
-    global qa_chain, retrieval_mode
+    global qa_chain, retrieval_mode, LOG_BUFFER
 
-    # 1: Retrieve chunks for display
+    # 1️⃣ Retrieve relevant chunks
     retrieved_chunks = get_retrieved_chunks(query)
     preview_html = ""
     if retrieved_chunks:
@@ -94,9 +135,9 @@ def chat_stream(query, history):
             score = ch.metadata.get("similarity", 0.0)
             snippet = html.escape(ch.page_content[:300]).replace("\n", " ")
             preview_html += f"<div style='margin:4px 0; color:#ccc; font-size:small;'>[{i}] ({score:.2f}) {snippet}...</div>"
+        preview_html += "</details>"
 
-
-    # 2: Token streaming setup
+    # 2️⃣ Setup streaming
     q = queue.Queue()
     response_buffer = []
     submission_time = time.time()
@@ -105,67 +146,90 @@ def chat_stream(query, history):
 
     def stream_tokens(token):
         nonlocal first_token_time, latency_display
-        if first_token_time is None:
+        if first_token_time is None and token.strip():
             first_token_time = time.time()
             latency = first_token_time - submission_time
             latency_display = f"<div style='color:gray; font-size:small'>⚡ Response started after {latency:.2f} sec</div>"
         q.put(token)
 
     reset_qa_chain(send_token=stream_tokens)
+    
+    # === ⏳ Show temporary "thinking" message immediately ===
+    yield "", history + f"<b>👤 You:</b> {query}<br><i>🤖 Thinking...</i>"
 
-    # 3: Background inference thread
+    # 3️⃣ Background inference
     def run_chain():
-        qa_chain.invoke({"query": query})
+        context_text = "\n".join([ch.page_content for ch in retrieved_chunks])
+        qa_chain.invoke({"context": context_text, "query": query})
         q.put(None)
 
     threading.Thread(target=run_chain).start()
 
-    # 4: Stream tokens back
+    # 4️⃣ Streaming + dynamic UI
+    streamed_text = ""
+
     while True:
         token = q.get()
         if token is None:
             break
         response_buffer.append(token)
-        streamed = ''.join(response_buffer)
+        streamed_text = ''.join(response_buffer)
+        temp_display = streamed_text
 
-        # Hide thinking content
-        temp_response = streamed
-        think_match = re.search(r"<think>(.*?)</think>", temp_response, re.DOTALL)
-        if think_match:
-            thinking = think_match.group(1).strip()
-            temp_response = re.sub(r"<think>.*?</think>", "", temp_response, flags=re.DOTALL).strip()
-            thinking_html = f"""
-                <details style="background-color: #2c2c2c; padding: 10px; border-radius: 6px; margin: 5px 0;">
-                <summary style="cursor: pointer; font-weight: bold; color: white;">🤖 Thinking...</summary>
-                <div style="margin-top: 8px; color: white;">{thinking}</div>
-                </details>
-                """
-        else:
-            thinking_html = ""
-
-        temp_response = html.escape(temp_response)
-        temp_response = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", temp_response)
+        # Format final output
+        formatted = html.escape(temp_display)
+        formatted = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", formatted)
         formatted = (
-            temp_response.replace("\n", "<br>")
+            formatted.replace("\n", "<br>")
             .replace("•", "• ")
             .replace("- ", "<li>")
             .replace("<li>", "</li><li>")
         )
         formatted = f"<ul>{formatted}</li></ul>" if "<li>" in formatted else formatted
 
-        # 5: Combine all sections
         new_entry = (
             f"<b>👤 You:</b> {query}<br>"
             f"<div style='color:gray; font-size:small'>Mode: <b>{retrieval_mode}</b></div>"
-            f"{thinking_html}"
             f"<div style='padding: 10px; margin-top: 5px; border-left: 4px solid #6c63ff;'>"
             f"<b>🤖 DocBot:</b><br>{latency_display}{formatted}{preview_html}</div><br><br>"
         )
 
         yield "", history + new_entry
 
+    # 5️⃣ Log results
+    if retrieved_chunks:
+        latency = round(first_token_time - submission_time, 3) if first_token_time else 0.0
+        clean_response = re.sub(r"<think>.*?</think>", "", streamed_text, flags=re.DOTALL)
+        clean_response = re.sub(r"Thinking\.*.*?done thinking\.*", "", clean_response, flags=re.DOTALL | re.IGNORECASE).strip()
 
-# Gradio Interface
+        # token counts
+        prompt_question_tokens = estimate_tokens(query)
+        prompt_context_tokens = estimate_tokens(" ".join(ch.page_content for ch in retrieved_chunks))
+        prompt_tokens = prompt_question_tokens + prompt_context_tokens
+        output_tokens = estimate_tokens(clean_response)
+        total_tokens = prompt_tokens + output_tokens
+
+        entry = {
+            "timestamp": datetime.now().isoformat(),
+            "doc_name": current_collection_name,
+            "retrieval_mode": retrieval_mode,
+            "question": clean_for_csv(query),
+            "response": clean_for_csv(clean_response),
+            "selected_k": len(retrieved_chunks),
+            "similarities": [ch.metadata.get("similarity", 0.0) for ch in retrieved_chunks],
+            "entropy": round(float(retrieved_chunks[0].metadata.get("entropy", 0.0)), 4)
+                        if "entropy" in retrieved_chunks[0].metadata else 0.0,
+            "latency_sec": latency,
+            "prompt_question_tokens": prompt_question_tokens,
+            "prompt_context_tokens": prompt_context_tokens,
+            "prompt_tokens": prompt_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens
+        }
+        LOG_BUFFER.append(entry)
+        print(f"🧾 Logged QA pair ({retrieval_mode}) latency={latency}s k={entry['selected_k']}")
+
+# === Gradio Interface ===
 with gr.Blocks(css="""
     #controls {
         display: flex;
@@ -173,27 +237,24 @@ with gr.Blocks(css="""
         justify-content: space-between;
         gap: 2rem;
     }
-    #left, #right {
-        flex: 1;
-    }
-    """) as demo:
+    #left, #right { flex: 1; }
+""") as demo:
 
     gr.Markdown("## 📄 DocBot — Chat with Your PDF")
 
-    # --- Top control row ---
+    # === Top Controls: Upload + Retrieval Mode + Save Button ===
     with gr.Row(elem_id="controls"):
-        # LEFT: File upload
         with gr.Column(elem_id="left"):
             pdf_file = gr.File(label="📁 Upload a PDF", file_types=[".pdf"])
             upload_status = gr.Textbox(label="Status", interactive=False)
 
-        # RIGHT: Retrieval mode selector
         with gr.Column(elem_id="right"):
             mode_selector = gr.Dropdown(
                 choices=["adaptive", "fixed"],
-                value="adaptive",
+                value="fixed",
                 label="Retrieval Mode (Context Budgeting)"
             )
+
             def set_mode(mode):
                 global retrieval_mode
                 retrieval_mode = mode
@@ -202,7 +263,11 @@ with gr.Blocks(css="""
             mode_output = gr.Textbox(label="Mode Status", interactive=False)
             mode_selector.change(fn=set_mode, inputs=mode_selector, outputs=mode_output)
 
-    # --- Chat Section Below ---
+            # 💾 Save button (UI only here)
+            save_button = gr.Button("💾 Save Conversation to CSV")
+            save_output = gr.Textbox(label="Save Status", interactive=False)
+
+    # === Chat Section ===
     gr.Markdown("---")
     gr.Markdown("### 💬 Chat with Your Document")
 
@@ -210,14 +275,23 @@ with gr.Blocks(css="""
     message = gr.Textbox(label="Ask your document")
     clear_btn = gr.ClearButton([message, chat_log])
 
-    # clears message and chat history
     reset_button = gr.Button("🔄 Reset Conversation Context")
     reset_button.click(fn=handle_reset, outputs=upload_status).then(
-        lambda: ("", ""), None, [message, chat_log]  
+        lambda: ("", ""), None, [message, chat_log]
     )
 
+    # === Handlers that depend on chat components ===
+    def save_conversation():
+        return save_logs_to_csv()
+
+    # Define .click() handler AFTER message/chat_log exist
+    save_button.click(fn=save_conversation, outputs=save_output).then(
+        lambda: ("", ""), None, [message, chat_log]
+    )
+
+    # File upload + message submission
     pdf_file.change(handle_upload, inputs=pdf_file, outputs=upload_status)
     message.submit(chat_stream, [message, chat_log], [message, chat_log])
 
-
 demo.launch()
+
