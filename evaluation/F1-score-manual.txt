@@ -1,0 +1,15 @@
+Manual F1 Score Scale :
+
+F1 Score  Meaning
+------------------------------------------------------------------------
+1.00      Perfect match (maybe reworded but all key info correct)
+0.90      Very close : minor rewording, all important concepts present
+0.75      Mostly correct : one small detail missing or misphrased
+0.50      Half correct : several elements missing or partially wrong
+0.25      Mostly wrong : small overlap (e.g., topic is related but answer is wrong)
+0.00      Completely wrong or answer not provided
+
+Manual Judgment Tags :
+Correct
+Partial
+Wrong

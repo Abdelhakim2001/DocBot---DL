@@ -3,7 +3,7 @@ id,question,ground_truth
 2,"What is a schema mapping?","A schema mapping enables query reformulation between two schemas."
 3,"What is the benefit of using a PDMS?","PDMS allows decentralized integration of heterogeneous data."
 4,"How do peers communicate in PDMS?","Peers communicate via schema mappings and overlays."
-5,"Which system detects inconsistencies in PDMS?","How do unstructured vs structured Peer-to-Peer networks operate in PDMS?"
+5,"Which system detects inconsistencies in PDMS?","GridVine provides distributed inconsistency detection."
 6,"How do unstructured vs structured Peer-to-Peer networks operate in PDMS?","Unstructured use flooding/random walks; structured use distributed indexes."
 7,"What is the role of GLAV-based formulae in schema mapping within PDMS?","They formalize schema mappings, supporting inclusion and equality."
 8,"Explain the emergent semantics approach in the context of PDMS.","It describes how global meaning arises from local mappings."
