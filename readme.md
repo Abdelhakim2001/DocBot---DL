@@ -1,6 +1,6 @@
 # 📄 DocBot : Adaptive Local RAG Chatbot (Ollama + pgvector + LangChain)
 
-**DocBot** is a fully local Retrieval-Augmented Generation (RAG) chatbot that lets you **chat with your own PDF documents** securely and efficiently — no cloud APIs, no data leaks.  
+**DocBot** is a fully local Retrieval-Augmented Generation (RAG) chatbot that lets you **chat with your own PDF documents** securely and efficiently, no cloud APIs, no data leaks.  
 It now integrates **Adaptive Context Budgeting (ACB)**, a heuristic method that dynamically selects how many chunks to retrieve per query based on **similarity entropy**, **similarity gap**, and **query length**, balancing **accuracy**, **latency**, and **token cost**.
 
 ---
