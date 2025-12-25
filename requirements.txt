@@ -1,11 +1,32 @@
-gradio>=4.17.0
-langchain>=0.1.16
-langchain-community>=0.0.32
-langchain-ollama>=0.1.0
-ollama>=0.1.7
-typing-extensions>=4.5.0
-requests>=2.31.0
-tqdm>=4.66.0
-pgvector>=0.3.0
-pypdf>=5.8.0
-sqlalchemy>=2.0.0
+# === Core LangChain Framework ===
+langchain==1.2.0
+langchain-community==0.4.1
+langchain-core==1.2.5
+langchain-ollama==1.0.1
+langchain-text-splitters==1.1.0
+
+# === Legacy Support (Critical) ===
+langchain-classic==1.0.1
+
+# === Vector Database & Storage ===
+pgvector==0.4.2
+psycopg2-binary==2.9.11
+SQLAlchemy==2.0.45
+
+# === Web Interface ===
+gradio==6.2.0
+
+# === PDF Processing & Math Utilities ===
+pypdf==6.5.0
+numpy==2.2.6
+scipy==1.15.3
+
+# === Environment & Utils ===
+python-dotenv==1.2.1
+ollama==0.6.1
+
+# === Essential Dependencies (Pinned for stability) ===
+pydantic==2.12.5
+pydantic-settings==2.12.0
+tenacity==9.1.2
+typing-extensions==4.15.0

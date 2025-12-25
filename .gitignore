@@ -1,4 +1,6 @@
 /logs
 /__pycache__
 /.gradio
+/plots
 config.py
+TinyBERT_FT.ipynb

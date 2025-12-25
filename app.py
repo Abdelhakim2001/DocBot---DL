@@ -110,7 +110,7 @@ def get_retrieved_chunks(query):
     global qa_chain
     try:
         retriever = qa_chain.retriever
-        docs = retriever.get_relevant_documents(query)
+        docs = retriever.invoke(query)
         if not docs:
             return []
         from langchain_core.documents import Document
@@ -125,6 +125,7 @@ def get_retrieved_chunks(query):
 # === Chat Stream with Token Logging ===
 def chat_stream(query, history):
     global qa_chain, retrieval_mode, LOG_BUFFER
+    if history is None: history = ""
 
     # 1️⃣ Retrieve relevant chunks
     retrieved_chunks = get_retrieved_chunks(query)

@@ -1,10 +1,10 @@
-from langchain.chains import RetrievalQA
+from langchain_classic.chains import RetrievalQA
 from langchain_community.vectorstores import PGVector
 from langchain_ollama import OllamaEmbeddings, OllamaLLM
 from config import *
 from streaming_handler import StreamingHandler
 from langchain_core.documents import Document
-from langchain.prompts import PromptTemplate
+from langchain_core.prompts import PromptTemplate
 
 
 import numpy as np
@@ -144,7 +144,6 @@ def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME,
         # fallback default prompt if file missing
         modelfile_prompt_text = "Context:\n{context}\n\nQuestion:\n{input}"
 
-    from langchain.prompts import PromptTemplate
     CUSTOM_PROMPT = PromptTemplate(
         input_variables=["context", "question"],
         template=modelfile_prompt_text
