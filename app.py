@@ -127,6 +127,16 @@ def chat_stream(query, history):
     global qa_chain, retrieval_mode, LOG_BUFFER
     if history is None: history = ""
 
+     # 2️⃣ Setup streaming
+    q = queue.Queue()
+    response_buffer = []
+    submission_time = time.time()
+    first_token_time = None
+    latency_display = ""
+
+
+
+    reset_qa_chain(send_token=lambda t: q.put(t))
     # 1️⃣ Retrieve relevant chunks
     retrieved_chunks = get_retrieved_chunks(query)
     preview_html = ""
@@ -138,12 +148,7 @@ def chat_stream(query, history):
             preview_html += f"<div style='margin:4px 0; color:#ccc; font-size:small;'>[{i}] ({score:.2f}) {snippet}...</div>"
         preview_html += "</details>"
 
-    # 2️⃣ Setup streaming
-    q = queue.Queue()
-    response_buffer = []
-    submission_time = time.time()
-    first_token_time = None
-    latency_display = ""
+   
 
     def stream_tokens(token):
         nonlocal first_token_time, latency_display
@@ -160,8 +165,7 @@ def chat_stream(query, history):
 
     # 3️⃣ Background inference
     def run_chain():
-        context_text = "\n".join([ch.page_content for ch in retrieved_chunks])
-        qa_chain.invoke({"context": context_text, "query": query})
+        qa_chain.invoke({"query": query})
         q.put(None)
 
     threading.Thread(target=run_chain).start()

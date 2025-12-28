@@ -1,118 +1,91 @@
 from langchain_classic.chains import RetrievalQA
 from langchain_community.vectorstores import PGVector
 from langchain_ollama import OllamaEmbeddings, OllamaLLM
-from config import *
-from streaming_handler import StreamingHandler
 from langchain_core.documents import Document
 from langchain_core.prompts import PromptTemplate
 
+from config import *
+from streaming_handler import StreamingHandler
+from bm25_retriever import BM25ChunkRetriever
 
 import numpy as np
 from scipy.stats import entropy
 
 
-#  Adaptive Chunk Selection Function
-# ============================================================
-def adaptive_chunk_selection(chunks, similarities, query,
-                             θ_gap=0.1, ε_entropy=0.8, k_max=10):
-    sims = np.array(similarities)
-    sims = (sims - sims.min()) / (sims.max() - sims.min() + 1e-9)
+def rrf_fuse(list_a, list_b, key_fn, k=60):
+    """Reciprocal Rank Fusion (robust hybrid fusion)."""
+    scores = {}
+    docs_map = {}
 
-    p = sims / (sims.sum() + 1e-9)
-    sim_entropy = entropy(p, base=2)
-    diffs = np.abs(np.diff(sims))
-    stop_k = len(chunks)
+    def add(docs):
+        for rank, doc in enumerate(docs, start=1):
+            key = key_fn(doc)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+            docs_map[key] = doc
 
-    # Heuristic A: stop if large similarity drop after i-th chunk
-    for i, d in enumerate(diffs, start=1):
-        if d > θ_gap and i >= 2:
-            stop_k = i
-            break
+    add(list_a)
+    add(list_b)
 
-    # Heuristic B: low entropy → high confidence in top chunks
-    if sim_entropy < ε_entropy:
-        stop_k = min(stop_k, 3)
-
-    # Heuristic C: adjust for query length
-    q_len = len(query.split())
-    if q_len > 15:       # long question → more context
-        stop_k = min(stop_k + 1, k_max)
-    elif q_len < 6:      # short, simple question
-        stop_k = max(stop_k - 1, 2)
-
-    selected_chunks = chunks[:stop_k]
-    return selected_chunks, stop_k, sim_entropy
+    fused = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    return [docs_map[key] for key, _ in fused]
 
 
-#  Adaptive Retrieval Wrapper
-# ============================================================
+def adaptive_chunk_selection(chunks, similarities, query):
+    """
+    ACB: choose k based on similarity distribution, drop gaps, and query length.
+    """
+    sims = np.array(similarities, dtype=float)
+    if len(sims) == 0:
+        return [], 0, 0.0
 
-def retrieve_chunks(query, retriever, mode="adaptive", top_n=10):
-    "Retrieves and returns a list of Document objects for both adaptive and fixed modes."
+    # sort by similarity high->low (we assume bigger is better)
+    order = np.argsort(-sims)
+    sims_sorted = sims[order]
+    chunks_sorted = [chunks[i] for i in order]
 
-    docs_with_scores = retriever.vectorstore.similarity_search_with_score(query, k=top_n)
+    # normalize for entropy
+    probs = sims_sorted - sims_sorted.min() + 1e-9
+    probs = probs / probs.sum()
+    ent = float(entropy(probs))
 
-    # Extract documents and scores
-    docs = [doc for doc, _ in docs_with_scores]
-    sims = [score for _, score in docs_with_scores]
+    # gap-based cutoff
+    gaps = np.diff(sims_sorted)
+    k = len(chunks_sorted)
 
-    if mode == "adaptive":
-        # Prepare for selection
-        texts = [d.page_content for d in docs]
-        selected_texts, k, ent = adaptive_chunk_selection(texts, sims, query)
+    # if there is a sharp drop, cut there
+    if len(gaps) > 0:
+        # gaps are negative (dropping), find most negative drop
+        drop_idx = int(np.argmin(gaps)) + 1
+        # only cut if drop is meaningful
+        if gaps[drop_idx - 1] < -0.15:
+            k = drop_idx
 
-        # Always return Document objects
-        selected_docs = []
-        for i in range(min(k, len(selected_texts))):
-            selected_docs.append(
-                Document(
-                    page_content=selected_texts[i],
-                    metadata={
-                        "similarity": float(sims[i]),
-                        "entropy": float(ent)   # attach entropy to metadata
-                    }
-                )
-            )
-        print(f"🔍 Adaptive mode → selected {len(selected_docs)} chunks (entropy={ent:.3f})")
-        return selected_docs
-
+    # query-length heuristic
+    qlen = len(query.split())
+    if qlen <= 3:
+        k = min(k, 3)
+    elif qlen <= 10:
+        k = min(k, 5)
     else:
-        # Fixed mode: always top-K Document objects
-        selected_docs = []
-        for i in range(min(TOP_K, len(docs))):
-            d = docs[i]
-            selected_docs.append(
-                Document(page_content=d.page_content,
-                         metadata={"similarity": float(sims[i])})
-            )
+        k = min(k, 8)
 
-        print(f"📘 Fixed mode → using top {len(selected_docs)} chunks")
-        return selected_docs
+    k = max(2, min(k, len(chunks_sorted)))
+    return chunks_sorted[:k], k, ent
 
 
-
-#  RAG Chain Constructor
-# ============================================================
-def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME,
-                     retrieval_mode="fixed"):
-    """
-    retrieval_mode: 'adaptive' or 'fixed'
-    This function builds a complete RAG chain using a PGVector retriever and an Ollama-based LLM.
-    It loads a minimal prompt template matching the DocBot Modelfile structure:
-    'Context: {context}\n\nQuestion: {input}'
-    """
-
-    # === 1. Connect to PGVector ===
+def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME, retrieval_mode="fixed"):
+    # 1) Vector store + retriever
     vectorstore = PGVector(
         embedding_function=OllamaEmbeddings(model=EMBEDDING_MODEL),
         collection_name=collection_name,
-        connection_string=PGVECTOR_CONNECTION_STRING
+        connection_string=PGVECTOR_CONNECTION_STRING,
     )
-
-    # Create retriever and allow overriding of the retrieval logic
     retriever = vectorstore.as_retriever(search_kwargs={"k": TOP_K})
 
-    # === 2. Initialize the LLM (with optional streaming callback) ===
+    # 2) BM25 retriever
+    bm25 = BM25ChunkRetriever(collection_name=collection_name)
+
+    # 3) LLM (streaming optional)
     if send_token:
         handler = StreamingHandler(send_token)
         llm = OllamaLLM(
@@ -120,39 +93,68 @@ def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME,
             streaming=True,
             callbacks=[handler],
             temperature=0.1,
-            model_kwargs={"think": True, "stream_reasoning": True}
+            model_kwargs={"think": True, "stream_reasoning": True},
         )
     else:
         llm = OllamaLLM(
             model="docbot",
             temperature=0.1,
-            model_kwargs={"think": True, "stream_reasoning": True}
+            model_kwargs={"think": True, "stream_reasoning": True},
         )
 
-
-    # === 3. Define custom retrieval to support adaptive/fixed modes ===
+    # 4) Hybrid retrieval (BM25 + vector) + ACB
     def custom_get_relevant_documents(query, *, run_manager=None, **kwargs):
-        return retrieve_chunks(query, retriever, mode=retrieval_mode)
+        # semantic candidates
+        vec_docs_with_scores = retriever.vectorstore.similarity_search_with_score(query, k=20)
+        vec_docs = []
+        for doc, score in vec_docs_with_scores:
+            # pgvector score might be distance (smaller better) -> convert to "similarity-like"
+            sim_like = float(-score)
+            vec_docs.append(
+                Document(
+                    page_content=doc.page_content,
+                    metadata={**(doc.metadata or {}), "vector_score": float(score), "similarity": sim_like},
+                )
+            )
+
+        # bm25 candidates
+        bm25_docs = bm25.get_relevant_documents(query, k=10)
+
+        # fuse
+        fused = rrf_fuse(
+            bm25_docs,
+            vec_docs,
+            key_fn=lambda d: d.page_content[:200],
+        )
+
+        # attach a similarity value for preview/logging
+        for d in fused:
+            if "similarity" not in (d.metadata or {}):
+                d.metadata["similarity"] = float(d.metadata.get("bm25", 0.0))
+
+        if retrieval_mode == "adaptive":
+            texts = [d.page_content for d in fused[:20]]
+            sims = [float(d.metadata.get("similarity", 0.0)) for d in fused[:20]]
+            selected_texts, k, ent = adaptive_chunk_selection(texts, sims, query)
+            return [Document(page_content=t, metadata={"similarity": float(sims[i]) if i < len(sims) else 0.0, "entropy": ent})
+                    for i, t in enumerate(selected_texts)]
+
+        return fused[:TOP_K]
 
     retriever._get_relevant_documents = custom_get_relevant_documents
 
-    # === 4. Load external prompt that matches Modelfile ===
-    try:
-        with open("prompt_template.txt", "r", encoding="utf-8") as f:
-            modelfile_prompt_text = f.read().strip()
-    except FileNotFoundError:
-        # fallback default prompt if file missing
-        modelfile_prompt_text = "Context:\n{context}\n\nQuestion:\n{input}"
+    # 5) Prompt (must be {context} + {question})
+    with open("prompt_template.txt", "r", encoding="utf-8") as f:
+        template_text = f.read().strip()
 
-    CUSTOM_PROMPT = PromptTemplate(
+    prompt = PromptTemplate(
         input_variables=["context", "question"],
-        template=modelfile_prompt_text
+        template=template_text,
     )
 
-    # === 5. Build RetrievalQA chain with the custom prompt ===
+    # 6) RETURN the chain (this was missing in your file)
     return RetrievalQA.from_chain_type(
         llm=llm,
         retriever=retriever,
-        chain_type_kwargs={"prompt": CUSTOM_PROMPT}
+        chain_type_kwargs={"prompt": prompt},
     )
-
