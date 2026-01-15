@@ -3,4 +3,5 @@
 /.gradio
 /plots
 config.py
-TinyBERT_FT.ipynb
+/sentinel-weighted-v1/
+sentinel_*.csv

@@ -11,7 +11,7 @@ from config import COLLECTION_NAME
 LOG_BUFFER = []
 qa_chain = None
 current_collection_name = None
-retrieval_mode = "fixed"  # default
+filtering_enabled = False  # Changed from retrieval_mode
 
 os.makedirs("logs", exist_ok=True)
 
@@ -37,20 +37,19 @@ def clean_for_csv(text: str) -> str:
     return html.unescape(text.strip())
 
 def estimate_tokens(text: str) -> int:
-    """ Approximate token count based on average 4 characters per token.
-    Works well for Qwen and other transformer models locally. """
+    """ Approximate token count based on average 4 characters per token. """
     return max(1, len(text) // 4)
-
 
 
 # === RAG Reset ===
 def reset_qa_chain(send_token=None, collection_name=None):
-    global qa_chain, retrieval_mode
+    global qa_chain, filtering_enabled
     use_collection = collection_name or current_collection_name or COLLECTION_NAME
+    # Pass filtering_enabled instead of retrieval_mode
     qa_chain = create_rag_chain(
         send_token=send_token,
         collection_name=use_collection,
-        retrieval_mode=retrieval_mode
+        enable_filtering=filtering_enabled 
     )
 
 
@@ -78,22 +77,21 @@ def handle_reset():
 
 def save_logs_to_csv():
     """Write all logged interactions to a timestamped CSV file."""
-    global LOG_BUFFER, retrieval_mode
+    global LOG_BUFFER, filtering_enabled
     if not LOG_BUFFER:
         print("ℹ️ No logs to save.")
         return "ℹ️ No data to save."
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"logs/session_{retrieval_mode}_{ts}.csv"
+    filename = f"logs/session_filter_{filtering_enabled}_{ts}.csv"
 
     fieldnames = [
-        "timestamp", "doc_name", "retrieval_mode",
+        "timestamp", "doc_name", "filtering_enabled",
         "question", "response", "selected_k",
-        "similarities", "entropy", "latency_sec",
-        "prompt_question_tokens", "prompt_context_tokens",  # <-- added
+        "sentinel_scores", "latency_sec",
+        "prompt_question_tokens", "prompt_context_tokens",
         "prompt_tokens", "output_tokens", "total_tokens"
     ]
-
 
     with open(filename, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
@@ -124,31 +122,30 @@ def get_retrieved_chunks(query):
 
 # === Chat Stream with Token Logging ===
 def chat_stream(query, history):
-    global qa_chain, retrieval_mode, LOG_BUFFER
+    global qa_chain, filtering_enabled, LOG_BUFFER
     if history is None: history = ""
 
-     # 2️⃣ Setup streaming
     q = queue.Queue()
     response_buffer = []
     submission_time = time.time()
     first_token_time = None
     latency_display = ""
 
-
-
     reset_qa_chain(send_token=lambda t: q.put(t))
-    # 1️⃣ Retrieve relevant chunks
+    
+    # 1️⃣ Retrieve relevant chunks (Preview)
     retrieved_chunks = get_retrieved_chunks(query)
     preview_html = ""
     if retrieved_chunks:
         preview_html = "<details style='margin-top:8px;'><summary>📚 <b>Retrieved Context</b></summary>"
         for i, ch in enumerate(retrieved_chunks, 1):
-            score = ch.metadata.get("similarity", 0.0)
+            # Show Sentinel Score if available, else standard info
+            score_label = "Sentinel Score" if "sentinel_score" in ch.metadata else "Score"
+            score_val = ch.metadata.get("sentinel_score", ch.metadata.get("vector_score", 0.0))
+            
             snippet = html.escape(ch.page_content[:300]).replace("\n", " ")
-            preview_html += f"<div style='margin:4px 0; color:#ccc; font-size:small;'>[{i}] ({score:.2f}) {snippet}...</div>"
+            preview_html += f"<div style='margin:4px 0; color:#ccc; font-size:small;'>[{i}] {score_label}: {score_val:.4f} <br> {snippet}...</div>"
         preview_html += "</details>"
-
-   
 
     def stream_tokens(token):
         nonlocal first_token_time, latency_display
@@ -160,7 +157,7 @@ def chat_stream(query, history):
 
     reset_qa_chain(send_token=stream_tokens)
     
-    # === ⏳ Show temporary "thinking" message immediately ===
+    # === ⏳ Show temporary "thinking" message ===
     yield "", history + f"<b>👤 You:</b> {query}<br><i>🤖 Thinking...</i>"
 
     # 3️⃣ Background inference
@@ -172,7 +169,6 @@ def chat_stream(query, history):
 
     # 4️⃣ Streaming + dynamic UI
     streamed_text = ""
-
     while True:
         token = q.get()
         if token is None:
@@ -181,7 +177,6 @@ def chat_stream(query, history):
         streamed_text = ''.join(response_buffer)
         temp_display = streamed_text
 
-        # Format final output
         formatted = html.escape(temp_display)
         formatted = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", formatted)
         formatted = (
@@ -191,10 +186,12 @@ def chat_stream(query, history):
             .replace("<li>", "</li><li>")
         )
         formatted = f"<ul>{formatted}</li></ul>" if "<li>" in formatted else formatted
-
+        
+        filter_status = "ON" if filtering_enabled else "OFF"
+        
         new_entry = (
             f"<b>👤 You:</b> {query}<br>"
-            f"<div style='color:gray; font-size:small'>Mode: <b>{retrieval_mode}</b></div>"
+            f"<div style='color:gray; font-size:small'>Sentinel Filtering: <b>{filter_status}</b></div>"
             f"<div style='padding: 10px; margin-top: 5px; border-left: 4px solid #6c63ff;'>"
             f"<b>🤖 DocBot:</b><br>{latency_display}{formatted}{preview_html}</div><br><br>"
         )
@@ -207,7 +204,6 @@ def chat_stream(query, history):
         clean_response = re.sub(r"<think>.*?</think>", "", streamed_text, flags=re.DOTALL)
         clean_response = re.sub(r"Thinking\.*.*?done thinking\.*", "", clean_response, flags=re.DOTALL | re.IGNORECASE).strip()
 
-        # token counts
         prompt_question_tokens = estimate_tokens(query)
         prompt_context_tokens = estimate_tokens(" ".join(ch.page_content for ch in retrieved_chunks))
         prompt_tokens = prompt_question_tokens + prompt_context_tokens
@@ -217,13 +213,11 @@ def chat_stream(query, history):
         entry = {
             "timestamp": datetime.now().isoformat(),
             "doc_name": current_collection_name,
-            "retrieval_mode": retrieval_mode,
+            "filtering_enabled": filtering_enabled,
             "question": clean_for_csv(query),
             "response": clean_for_csv(clean_response),
             "selected_k": len(retrieved_chunks),
-            "similarities": [ch.metadata.get("similarity", 0.0) for ch in retrieved_chunks],
-            "entropy": round(float(retrieved_chunks[0].metadata.get("entropy", 0.0)), 4)
-                        if "entropy" in retrieved_chunks[0].metadata else 0.0,
+            "sentinel_scores": [ch.metadata.get("sentinel_score", -1.0) for ch in retrieved_chunks],
             "latency_sec": latency,
             "prompt_question_tokens": prompt_question_tokens,
             "prompt_context_tokens": prompt_context_tokens,
@@ -232,7 +226,8 @@ def chat_stream(query, history):
             "total_tokens": total_tokens
         }
         LOG_BUFFER.append(entry)
-        print(f"🧾 Logged QA pair ({retrieval_mode}) latency={latency}s k={entry['selected_k']}")
+        print(f"🧾 Logged QA pair (Filtering: {filtering_enabled}) latency={latency}s k={entry['selected_k']}")
+
 
 # === Gradio Interface ===
 with gr.Blocks(css="""
@@ -245,30 +240,30 @@ with gr.Blocks(css="""
     #left, #right { flex: 1; }
 """) as demo:
 
-    gr.Markdown("## 📄 DocBot — Chat with Your PDF")
+    gr.Markdown("## 📄 DocBot — Chat with Your PDF (Sentinel Enhanced)")
 
-    # === Top Controls: Upload + Retrieval Mode + Save Button ===
+    # === Top Controls ===
     with gr.Row(elem_id="controls"):
         with gr.Column(elem_id="left"):
             pdf_file = gr.File(label="📁 Upload a PDF", file_types=[".pdf"])
             upload_status = gr.Textbox(label="Status", interactive=False)
 
         with gr.Column(elem_id="right"):
-            mode_selector = gr.Dropdown(
-                choices=["adaptive", "fixed"],
-                value="fixed",
-                label="Retrieval Mode (Context Budgeting)"
+            # === CHANGED: Checkbox for Filtering ===
+            filter_checkbox = gr.Checkbox(
+                value=False,
+                label="Enable Sentinel Semantic Filtering (TinyBERT)",
+                info="Filters out hallucinations and irrelevant chunks."
             )
 
-            def set_mode(mode):
-                global retrieval_mode
-                retrieval_mode = mode
-                return f"✅ Retrieval mode set to: {mode}"
+            def set_filter_mode(enabled):
+                global filtering_enabled
+                filtering_enabled = enabled
+                return f"✅ Sentinel Filtering: {'Enabled' if enabled else 'Disabled'}"
 
-            mode_output = gr.Textbox(label="Mode Status", interactive=False)
-            mode_selector.change(fn=set_mode, inputs=mode_selector, outputs=mode_output)
+            mode_output = gr.Textbox(label="System Status", interactive=False)
+            filter_checkbox.change(fn=set_filter_mode, inputs=filter_checkbox, outputs=mode_output)
 
-            # 💾 Save button (UI only here)
             save_button = gr.Button("💾 Save Conversation to CSV")
             save_output = gr.Textbox(label="Save Status", interactive=False)
 
@@ -285,18 +280,14 @@ with gr.Blocks(css="""
         lambda: ("", ""), None, [message, chat_log]
     )
 
-    # === Handlers that depend on chat components ===
     def save_conversation():
         return save_logs_to_csv()
 
-    # Define .click() handler AFTER message/chat_log exist
     save_button.click(fn=save_conversation, outputs=save_output).then(
         lambda: ("", ""), None, [message, chat_log]
     )
 
-    # File upload + message submission
     pdf_file.change(handle_upload, inputs=pdf_file, outputs=upload_status)
     message.submit(chat_stream, [message, chat_log], [message, chat_log])
 
 demo.launch()
-

@@ -1,81 +1,68 @@
-# 📄 DocBot : Adaptive Local RAG Chatbot (Ollama + pgvector + LangChain)
+#  DocBot : Hybrid Local RAG with Semantic Gatekeeping
 
-**DocBot** is a fully local Retrieval-Augmented Generation (RAG) chatbot that lets you **chat with your own PDF documents** securely and efficiently, no cloud APIs, no data leaks.  
-It now integrates **Adaptive Context Budgeting (ACB)**, a heuristic method that dynamically selects how many chunks to retrieve per query based on **similarity entropy**, **similarity gap**, and **query length**, balancing **accuracy**, **latency**, and **token cost**.
+**DocBot** is a secure, local Retrieval-Augmented Generation (RAG) chatbot designed for privacy-first document reasoning. By combining **keyword-based search**, **semantic vector search**, and a **lightweight BERT-based classifier**, DocBot ensures high-precision context retrieval while minimizing hallucinations..
 
 ---
 
-## 🧠 Key Features
+##  Key Features
 
-### 🔍 Core RAG Pipeline
-- PDF ingestion, chunking, and embedding (`512 tokens / 64 overlap` default)
-- Local embeddings via **nomic-embed-text**
-- Vector search with **pgvector (PostgreSQL)**
-- Context-aware responses from **Qwen 3 1.7B** via **Ollama**
-- **Token-streaming responses** through a custom threaded callback (`StreamingHandler`)
-- **Session-based chunk stores** : each upload creates its own `chunks_<hash>` collection
+###  Hybrid Retrieval Engine
+- Dense Retrieval: Local embeddings via nomic-embed-text stored in pgvector.
+- Sparse Retrieval: Keyword search using the BM25 algorithm for exact term matching.
+- RRF Fusion: Uses Reciprocal Rank Fusion (RRF) to combine and rerank results from both search methods for superior relevance.
 
-### 🧮 Adaptive Context Budgeting (ACB)
-- Dynamic selection of `k` chunks instead of a fixed top-k
-- Heuristics based on:
-  - **Similarity gap (θ_gap = 0.1)** : stop when semantic drop is large  
-  - **Entropy (ε_entropy = 0.8)** : stop early if retrieval confidence is high  
-  - **Query length** : longer questions expand context window  
-- Produces variable-sized prompts that reduce redundancy and speed up inference  
-- Automatically logs selected k and entropy per query  
+###  Lightweight Semantic Filtering
+- TinyBERT Gatekeeper: A fine-tuned TinyBERT_General_4L_312D model acts as a binary classifier (Project Sentinel) to score retrieved chunks against the user query.
+- Hallucination Protection: Automatically filters out "distractor" chunks that do not meet the relevance threshold.
+- Early Exit Safety: If the Sentinel Filter rejects all retrieved context, the system triggers an "Early Exit" to prevent the LLM from hallucinating an answer, forcing a polite refusal instead.
 
-### 🧾 Metrics & Logging
+###  Metrics & Logging
 Every session is automatically logged to `/logs/` with:
 | Field | Description |
 |-------|--------------|
-| `timestamp` | Query timestamp |
-| `doc_name` | Collection name |
-| `retrieval_mode` | `fixed` / `adaptive` |
-| `question`, `response` | Cleaned text |
-| `selected_k` | Number of chunks used |
-| `similarities` | Similarity list |
-| `entropy` | Normalized entropy of retrieved chunks |
-| `latency_sec` | Time to first token |
-| `prompt_*_tokens`, `output_tokens`, `total_tokens` | Token statistics |
+| `Sentinel Scores` | The specific relevance probability for every retrieved chunk. |
+| `Latency` | Time to first token (averaging ~5ms for Sentinel inference). |
+| `Token Statistics` | Precise breakdown of prompt, context, and output tokens. |
 
 Logs can be exported to CSV directly from the UI.
 
 ---
 
-## 🖥️ Interface Overview
+##  Interface Overview
 
 | Section | Description |
 |----------|--------------|
-| 📂 **Upload PDF** | Loads and embeds a document into pgvector |
-| 🔄 **Retrieval Mode** | Switch between `fixed` (top-k) and `adaptive` (ACB) |
-| 💬 **Chat Window** | Real-time interactive chat with streamed tokens |
-| 💾 **Save Conversation** | Exports all session logs to CSV |
-| 🧹 **Reset Context** | Clears conversation and reloads chain |
+|  **Upload PDF** | Loads and embeds a document into pgvector |
+|  **Filtering switch** | Toggle the **Enable Sentinel Semantic Filtering** checkbox in the UI to activate the TinyBERT classifier |
+|  **Chat Window** | Real-time interactive chat with streamed tokens |
+|  **Save Conversation** | Exports all session logs to CSV |
+|  **Reset Context** | Clears conversation and reloads chain |
 
 ---
 
-## 🧱 Architecture
+##  Architecture
 
 ```
-Gradio UI  →  LangChain RAG Chain  →  Ollama LLM (Qwen 3 1.7B)
-             ↘  pgvector store (PostgreSQL)
-                ↘  nomic-embed-text embeddings
+Gradio UI  →  Hybrid Retriever (BM25 + Vector)  →  Sentinel (TinyBERT Filter)
+                                                ↘
+                                                 LLM (Qwen 3 1.7B via Ollama)
 ```
 
 Main components:
 | File | Role |
 |------|------|
 | `app.py` | Launches Gradio UI, handles chat streaming, CSV logging |
-| `rag_chain.py` | Builds RAG pipeline + adaptive/fixed retrieval |
+| `rag_chain.py` | Builds RAG pipeline + Orchestrates Hybrid Fusion, Sentinel filtering, and Early Exit logic |
+| `bm25_retriever.py` | Handles SQL-based keyword retrieval for the hybrid pipeline |
 | `streaming_handler.py` | Sends new tokens to UI in real time |
-| `ingest.py` | Parses and embeds PDFs |
+| `ingest.py` | PDF parsing, pgvector embedding, and chunk caching |
 | `config.py` | Database/model configuration |
 | `Modelfile` | Custom Ollama model wrapper (`Context: {context}\nQuestion: {input}`) |
 
 
 ---
 
-## 🧰 Setup Guide
+##  Setup Guide
 
 ### 1️⃣ Install Ollama
 <https://ollama.com/download>
@@ -106,31 +93,37 @@ Then open → [http://127.0.0.1:7860](http://127.0.0.1:7860)
 
 ---
 
-## 🧠 Tech Stack
+##  Tech Stack
 
 | Layer | Technology |
 |-------|-------------|
 | LLM | Qwen 3 1.7B (Ollama) |
 | Embeddings | nomic-embed-text-v1 |
 | Vector DB | PostgreSQL + pgvector |
+| Keyword Search | BM25Okapi (rank_bm25) |
+| Rank Fusion | Reciprocal Rank Fusion (RRF) |
+| Classifier | LF_BERT_v1 (Fine-tuned TinyBERT 4L) |
 | Framework | LangChain |
 | Frontend | Gradio 4.x |
-| Language | Python 3.11+ |
+| Language | Python 3.10+ |
 
 ---
 
-## 🛡️ Privacy & Security
+##  Privacy & Security
 Everything runs **locally** : all embeddings, storage, and inference happen on your machine.  
 No internet connection or API keys required.
 
 ---
 
-## 📚 References
-1. Qwen 3 1.7B Model — Ollama  
-2. nomic-embed-text Model — Ollama  
-3. LangChain Documentation (2024)  
-4. PGVector GitHub (2024)  
-5. El Mehdi, S. (2025). *Adaptive Context Budgeting for Efficient and Secure Local RAG Pipelines: A DocBot Case Study.*
+##  References
+
+1. Qwen 3 1.7B Model — Alibaba/Ollama (2025)
+2. TinyBERT: Distilling BERT for Natural Language Understanding — Huawei Noah’s Ark Lab
+3. nomic-embed-text: A Truly Open Embedding Model — Nomic AI (2024)
+4. LangChain Documentation — LangChain AI (2025)
+5. PGVector: Open-source Vector Similarity Search for Postgres
+6. Project Sentinel: Fine-tuned Binary Classifier — Mehd1SLH/sentinel-weighted-v1
+7. Okapi BM25 Ranking & RRF Logic — rank_bm25 & Custom Implementation
 
 ---
 

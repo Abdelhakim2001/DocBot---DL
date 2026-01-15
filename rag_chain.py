@@ -4,16 +4,66 @@ from langchain_ollama import OllamaEmbeddings, OllamaLLM
 from langchain_core.documents import Document
 from langchain_core.prompts import PromptTemplate
 
+# === IMPORTS FOR SENTINEL ===
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+import torch
+import torch.nn.functional as F
+
 from config import *
 from streaming_handler import StreamingHandler
 from bm25_retriever import BM25ChunkRetriever
 
-import numpy as np
-from scipy.stats import entropy
+# Path to the fine-tuned model
+SENTINEL_MODEL_PATH = "Mehd1SLH/LF_BERT_v1" 
 
+# === SENTINEL FILTER CLASS ===
+class SentinelFilter:
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super(SentinelFilter, cls).__new__(cls)
+            cls._instance.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            print(f"🛡️ Loading Sentinel Model on {cls._instance.device}...")
+            cls._instance.tokenizer = AutoTokenizer.from_pretrained(SENTINEL_MODEL_PATH)
+            cls._instance.model = AutoModelForSequenceClassification.from_pretrained(SENTINEL_MODEL_PATH)
+            cls._instance.model.to(cls._instance.device)
+            cls._instance.model.eval()
+            print("✅ Sentinel Model Loaded.")
+        return cls._instance
+
+    def filter_documents(self, query: str, documents: list[Document], threshold: float = 0.5) -> list[Document]:
+        """
+        Uses TinyBERT to score pairs. Returns docs with score >= threshold.
+        """
+        if not documents:
+            return []
+
+        pairs = [[query, doc.page_content] for doc in documents]
+
+        with torch.no_grad():
+            inputs = self.tokenizer(
+                pairs, 
+                padding=True, 
+                truncation=True, 
+                max_length=512, 
+                return_tensors="pt"
+            ).to(self.device)
+
+            outputs = self.model(**inputs)
+            probs = F.softmax(outputs.logits, dim=-1)
+            relevance_scores = probs[:, 1].tolist()
+
+        filtered_docs = []
+        for doc, score in zip(documents, relevance_scores):
+            if score >= threshold:
+                doc.metadata["sentinel_score"] = score
+                filtered_docs.append(doc)
+        
+        return filtered_docs
 
 def rrf_fuse(list_a, list_b, key_fn, k=60):
-    """Reciprocal Rank Fusion (robust hybrid fusion)."""
+    """Reciprocal Rank Fusion."""
     scores = {}
     docs_map = {}
 
@@ -29,63 +79,22 @@ def rrf_fuse(list_a, list_b, key_fn, k=60):
     fused = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     return [docs_map[key] for key, _ in fused]
 
-
-def adaptive_chunk_selection(chunks, similarities, query):
-    """
-    ACB: choose k based on similarity distribution, drop gaps, and query length.
-    """
-    sims = np.array(similarities, dtype=float)
-    if len(sims) == 0:
-        return [], 0, 0.0
-
-    # sort by similarity high->low (we assume bigger is better)
-    order = np.argsort(-sims)
-    sims_sorted = sims[order]
-    chunks_sorted = [chunks[i] for i in order]
-
-    # normalize for entropy
-    probs = sims_sorted - sims_sorted.min() + 1e-9
-    probs = probs / probs.sum()
-    ent = float(entropy(probs))
-
-    # gap-based cutoff
-    gaps = np.diff(sims_sorted)
-    k = len(chunks_sorted)
-
-    # if there is a sharp drop, cut there
-    if len(gaps) > 0:
-        # gaps are negative (dropping), find most negative drop
-        drop_idx = int(np.argmin(gaps)) + 1
-        # only cut if drop is meaningful
-        if gaps[drop_idx - 1] < -0.15:
-            k = drop_idx
-
-    # query-length heuristic
-    qlen = len(query.split())
-    if qlen <= 3:
-        k = min(k, 3)
-    elif qlen <= 10:
-        k = min(k, 5)
-    else:
-        k = min(k, 8)
-
-    k = max(2, min(k, len(chunks_sorted)))
-    return chunks_sorted[:k], k, ent
-
-
-def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME, retrieval_mode="fixed"):
+def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME, enable_filtering=False):
     # 1) Vector store + retriever
     vectorstore = PGVector(
         embedding_function=OllamaEmbeddings(model=EMBEDDING_MODEL),
         collection_name=collection_name,
         connection_string=PGVECTOR_CONNECTION_STRING,
     )
-    retriever = vectorstore.as_retriever(search_kwargs={"k": TOP_K})
+    retriever = vectorstore.as_retriever(search_kwargs={"k": TOP_K * 2}) 
 
     # 2) BM25 retriever
     bm25 = BM25ChunkRetriever(collection_name=collection_name)
+    
+    # 3) Initialize Sentinel
+    sentinel = SentinelFilter() if enable_filtering else None
 
-    # 3) LLM (streaming optional)
+    # 4) LLM
     if send_token:
         handler = StreamingHandler(send_token)
         llm = OllamaLLM(
@@ -102,57 +111,52 @@ def create_rag_chain(send_token=None, collection_name=COLLECTION_NAME, retrieval
             model_kwargs={"think": True, "stream_reasoning": True},
         )
 
-    # 4) Hybrid retrieval (BM25 + vector) + ACB
+    # 5) Hybrid retrieval + Sentinel Filtering + Early Exit
     def custom_get_relevant_documents(query, *, run_manager=None, **kwargs):
-        # semantic candidates
+        # A. Semantic candidates
         vec_docs_with_scores = retriever.vectorstore.similarity_search_with_score(query, k=20)
-        vec_docs = []
-        for doc, score in vec_docs_with_scores:
-            # pgvector score might be distance (smaller better) -> convert to "similarity-like"
-            sim_like = float(-score)
-            vec_docs.append(
-                Document(
-                    page_content=doc.page_content,
-                    metadata={**(doc.metadata or {}), "vector_score": float(score), "similarity": sim_like},
-                )
-            )
+        vec_docs = [Document(page_content=d.page_content, metadata={**(d.metadata or {}), "vector_score": float(score)}) for d, score in vec_docs_with_scores]
 
-        # bm25 candidates
-        bm25_docs = bm25.get_relevant_documents(query, k=10)
+        # B. Keyword candidates
+        bm25_docs = bm25.get_relevant_documents(query, k=20)
 
-        # fuse
-        fused = rrf_fuse(
-            bm25_docs,
-            vec_docs,
-            key_fn=lambda d: d.page_content[:200],
-        )
+        # C. Fusion (RRF)
+        fused = rrf_fuse(bm25_docs, vec_docs, key_fn=lambda d: d.page_content[:200])
+        candidates = fused[:15] 
 
-        # attach a similarity value for preview/logging
-        for d in fused:
-            if "similarity" not in (d.metadata or {}):
-                d.metadata["similarity"] = float(d.metadata.get("bm25", 0.0))
+        # D. Sentinel Filtering & Early Exit
+        if enable_filtering and sentinel:
+            # Use a strict threshold (e.g. 0.5 or 0.7 depending on your preference)
+            final_docs = sentinel.filter_documents(query, candidates, threshold=0.5)
+            
+            # === EARLY EXIT IMPLEMENTATION ===
+            if not final_docs:
+                print("⛔ Sentinel blocked all context. Triggering Early Exit.")
+                # We return a single 'System Alert' document.
+                # This forces the LLM to see an instruction to REFUSE rather than hallucinate.
+                return [Document(
+                    page_content="SYSTEM_ALERT: The retrieval system found no relevant documents for this query. The Sentinel Gatekeeper has blocked all retrieved context as irrelevant. You must explicitly state: 'Information Not Found' and do not attempt to answer.",
+                    metadata={"sentinel_status": "EARLY_EXIT", "sentinel_score": 0.0}
+                )]
+        else:
+            final_docs = candidates
 
-        if retrieval_mode == "adaptive":
-            texts = [d.page_content for d in fused[:20]]
-            sims = [float(d.metadata.get("similarity", 0.0)) for d in fused[:20]]
-            selected_texts, k, ent = adaptive_chunk_selection(texts, sims, query)
-            return [Document(page_content=t, metadata={"similarity": float(sims[i]) if i < len(sims) else 0.0, "entropy": ent})
-                    for i, t in enumerate(selected_texts)]
-
-        return fused[:TOP_K]
+        return final_docs[:TOP_K]
 
     retriever._get_relevant_documents = custom_get_relevant_documents
 
-    # 5) Prompt (must be {context} + {question})
-    with open("prompt_template.txt", "r", encoding="utf-8") as f:
-        template_text = f.read().strip()
+    # 6) Prompt
+    try:
+        with open("prompt_template.txt", "r", encoding="utf-8") as f:
+            template_text = f.read().strip()
+    except FileNotFoundError:
+        template_text = "Context: {context}\n\nQuestion: {question}\n\nAnswer:"
 
     prompt = PromptTemplate(
         input_variables=["context", "question"],
         template=template_text,
     )
 
-    # 6) RETURN the chain (this was missing in your file)
     return RetrievalQA.from_chain_type(
         llm=llm,
         retriever=retriever,
