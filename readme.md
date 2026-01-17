@@ -42,11 +42,9 @@ Logs can be exported to CSV directly from the UI.
 
 ##  Architecture
 
-```
-Gradio UI  →  Hybrid Retriever (BM25 + Vector)  →  Sentinel (TinyBERT Filter)
-                                                ↘
-                                                 LLM (Qwen 3 1.7B via Ollama)
-```
+<p align="center">
+  <img src="docbot_v2.png" alt="Warehouse Simulation Overview" width="800">
+</p>
 
 Main components:
 | File | Role |
